@@ -3,7 +3,8 @@ name: Integration
 # Fork-only (bd78/craft-libs, branch `integration`, never sent upstream): every push to integration
 # runs the full Workspace gate (build and tests on Linux, macOS and Windows) on it, through
 # Workspace's manual trigger, so the gate stays exactly upstream's and this file never conflicts
-# when main is merged in.
+# when main is merged in. Only the newest commit is tested: Workspace runs left on older commits
+# are cancelled first, since Workspace never cancels a manually started run itself.
 on:
   push:
     branches: [integration]
@@ -11,6 +12,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: integration
+  cancel-in-progress: true
 
 jobs:
   workspace:
@@ -20,6 +25,15 @@ jobs:
     permissions:
       actions: write
     steps:
+      - name: Cancel Workspace runs on older integration commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # `|| true`: a run can finish between the list and the cancel
+        run: |
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow workspace.yml --branch integration \
+            --event workflow_dispatch --limit 50 --json databaseId,status \
+            --jq '.[] | select(.status != "completed") | .databaseId' |
+          while read -r id; do gh run cancel "$id" --repo "$GITHUB_REPOSITORY" || true; done
       - name: Run Workspace on integration
         env:
           GH_TOKEN: ${{ github.token }}
