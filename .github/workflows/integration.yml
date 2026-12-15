@@ -1,0 +1,26 @@
+name: Integration
+
+# Fork-only (bd78/craft-libs, branch `integration`, never sent upstream): every push to integration
+# runs the full Workspace gate (build and tests on Linux, macOS and Windows) on it, through
+# Workspace's manual trigger, so the gate stays exactly upstream's and this file never conflicts
+# when main is merged in.
+on:
+  push:
+    branches: [integration]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    if: github.repository == 'bd78/craft-libs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Run Workspace on integration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run workspace.yml --repo "$GITHUB_REPOSITORY" --ref integration
