@@ -649,6 +649,47 @@ fn a_click_during_composition_keeps_the_marked_text_and_interrupts_the_compositi
     assert_eq!(editor.commits.get(), 0, "a press in the text keeps the session open");
 }
 
+/// The window losing the focus ends the composition with its marked text kept as typed, also when the platform clears the
+/// preedit behind the focus event (Wayland), and leaves the session open.
+#[trial]
+fn the_window_losing_the_focus_keeps_the_marked_text() {
+    for behind in [None, Some(preedit(""))] {
+        let mut editor = session("abc", None);
+        editor.focus();
+        editor.fixture.frame(vec![preedit("kzk")]).settle();
+        editor.fixture.frame(std::iter::once(Event::WindowFocused(false)).chain(behind.clone()).collect());
+        assert!(editor.fixture.ime().is_some_and(|ime| ime.interrupt), "the composition is interrupted, behind the focus: {behind:?}");
+        editor.fixture.settle();
+        assert_eq!(editor.text(), "abckzk", "behind the focus: {behind:?}");
+        assert_eq!(editor.commits.get() + editor.cancels.get(), 0, "the session stays open");
+    }
+}
+
+/// Another input of the frame in which the window loses the focus ends the composition too. Whichever comes first, the
+/// marked text is in the text once.
+#[trial]
+fn the_window_losing_the_focus_beside_another_input_adds_no_second_copy_of_the_marked_text() {
+    let others = [
+        ("paste", Event::Paste("5".into()), "abckzk5"),
+        ("typing", Event::Text("5".into()), "abckzk5"),
+        ("select all", key_press(Key::A, Modifiers::COMMAND), "abckzk"),
+        ("arrow", key_press(Key::ArrowLeft, Modifiers::NONE), "abckzk"),
+    ];
+    for (name, other, expected) in others {
+        for window_first in [false, true] {
+            let mut editor = session("abc", None);
+            editor.focus();
+            editor.fixture.frame(vec![preedit("kzk")]).settle();
+            let mut events = vec![other.clone(), Event::WindowFocused(false)];
+            if window_first {
+                events.reverse();
+            }
+            editor.fixture.frame(events).settle();
+            assert_eq!(editor.text(), expected, "{name}, the window first: {window_first}");
+        }
+    }
+}
+
 /// An input method that counts the text around the caret in bytes (winit on macOS and Wayland) deletes the characters
 /// those bytes cover: "é" is two bytes, "€" three, and a character the range only partly covers stays. Each accepted
 /// replacement keeps the host's complete selection, including its direction and affinity.
@@ -836,6 +877,33 @@ fn field_modes_end_on_enter_tab_and_shift_tab_but_not_while_composing() {
     canvas.fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(canvas.text(), "abc\t", "the canvas editor types Tab");
     assert!(canvas.ends.borrow().is_empty(), "Tab does not end a canvas session");
+}
+
+/// Off the Mac a lone Alt tap in the canvas editor refuses nothing, so the app plays no alert, and the session goes on
+/// with the focus on the editor; in a form field, which holds its draft as the other fields do, the tap still alerts.
+#[trial]
+fn a_lone_alt_in_the_canvas_editor_plays_no_alert_but_a_form_fields_does() {
+    use craft_ui::runtime::frame::take_output;
+    for os in [craft_host::target::Os::Windows, craft_host::target::Os::Linux] {
+        for mode in [EditorMode::Canvas, EditorMode::FieldLine, EditorMode::FieldLines] {
+            let mut editor = session_on(Host { text: "abc".to_owned(), ..Host::default() }, None, false, mode, false);
+            editor.fixture.os(os);
+            editor.focus();
+            let _ = take_output(editor.fixture.ctx());
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+            editor.fixture.settle();
+            let alerted = take_output(editor.fixture.ctx()).refused;
+            if mode == EditorMode::Canvas {
+                assert!(!alerted, "{os:?}: a lone Alt in the canvas editor plays no alert");
+                editor.fixture.type_text("d").settle();
+                assert_eq!(editor.text(), "abcd", "{os:?}: the canvas editor keeps the focus after the tap");
+                assert!(editor.ends.borrow().is_empty(), "{os:?}: the tap does not end the canvas session");
+            } else {
+                assert!(alerted, "{os:?}: a lone Alt in a {mode:?} form field still alerts");
+            }
+        }
+    }
 }
 
 /// The canvas editor keeps Shift+Tab only for a host with its own Tab: on any other host Shift+Tab moves the focus out
